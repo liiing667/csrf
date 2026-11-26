@@ -294,6 +294,23 @@ a cross site request. SameSiteStrictMode prevents all cross site requests from i
 the cookie. SameSiteLaxMode prevents CSRF prone requests (POST) from including the cookie
 but allows the cookie to be included in GET requests to support external linking.
 
+For backwards compatibility, `csrf.Protect` does not choose an implicit
+`Lax`/`Strict` mode. The unset default and `csrf.SameSiteDefaultMode` omit the
+`SameSite` attribute; `csrf.SameSiteLaxMode`, `csrf.SameSiteStrictMode`, and
+`csrf.SameSiteNoneMode` emit their corresponding explicit values. This matches
+the behavior introduced in
+[`dbfab4e`](https://github.com/gorilla/csrf/commit/dbfab4e112fc10c9e55c9c1f5f117e4fe480ecf1).
+Older clients therefore retain their existing cookie-sending behavior. Modern
+browsers may apply their own implicit default (commonly `Lax`) to an omitted
+attribute, so an omitted attribute is compatibility mode rather than an
+explicit cross-site sending policy. Set `SameSiteLaxMode` or
+`SameSiteStrictMode` when the application must declare that boundary itself.
+`SameSiteNoneMode` must be used with `Secure`, which is enabled by default.
+
+SameSite is defense-in-depth. Gorilla CSRF still verifies the per-request
+token and the applicable `Origin`/`Referer` boundary for non-safe methods, so
+CSRF protection does not depend on the browser honoring SameSite.
+
 ```go
 func main() {
     CSRF := csrf.Protect(
@@ -372,9 +389,11 @@ Getting CSRF protection right is important, so here's some background:
 - Cookies are authenticated and based on the [securecookie](https://github.com/gorilla/securecookie)
   library. They're also Secure (issued over HTTPS only) and are HttpOnly
   by default, because sane defaults are important.
-- Cookie SameSite attribute (prevents cookies from being sent by a browser
-  during cross site requests) are not set by default to maintain backwards compatibility
-  for legacy systems. The SameSite attribute can be set with the SameSite option.
+- The cookie SameSite attribute is not set by default to maintain backwards
+  compatibility for legacy systems. Modern browsers may apply an implicit
+  `Lax` behavior when it is omitted; use the `SameSite` option to declare
+  `Lax`, `Strict`, or `None` explicitly. Regardless of SameSite, CSRF tokens
+  and origin/referer checks provide the authoritative request boundary.
 - Go's `crypto/rand` library is used to generate the 32 byte (256 bit) tokens
   and the one-time-pad used for masking them.
 

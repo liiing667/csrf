@@ -61,8 +61,13 @@ func HttpOnly(h bool) Option {
 	}
 }
 
-// SameSite sets the cookie SameSite attribute. Defaults to blank to maintain
-// backwards compatibility, however, Strict is recommended.
+// SameSite sets the cookie SameSite attribute. When this option is not
+// supplied, no SameSite attribute is written. This preserves the behavior
+// established by gorilla/csrf@dbfab4e for clients that do not understand the
+// attribute; modern browsers may apply their own default (commonly Lax).
+// Applications that require an explicit, framework-defined send boundary
+// should select SameSiteLaxMode or SameSiteStrictMode. Strict is recommended
+// when external-link usability is not a requirement.
 //
 // SameSite(SameSiteStrictMode) will prevent the cookie from being sent by the
 // browser to the target site in all cross-site browsing context, even when
@@ -73,6 +78,10 @@ func HttpOnly(h bool) Option {
 // the user arrives from an external link. The session cookie would be allowed
 // when following a regular link from an external website while blocking it in
 // CSRF-prone request methods (e.g. POST).
+//
+// SameSite(SameSiteNoneMode) allows cross-site sending, but modern browsers
+// also require Secure. Secure is enabled by default; do not disable it when
+// using SameSiteNoneMode.
 //
 // This option is only available for go 1.11+.
 func SameSite(s SameSiteMode) Option {
@@ -152,9 +161,10 @@ func parseOptions(h http.Handler, opts ...Option) *csrf {
 	cs.opts.Secure = true
 	cs.opts.HttpOnly = true
 
-	// Set SameSite=Lax by default, allowing the CSRF cookie to only be sent on
-	// top-level navigations.
-	cs.opts.SameSite = SameSiteLaxMode
+	// Keep the zero value rather than assigning SameSiteDefaultMode. The zero
+	// value causes all supported net/http versions to omit the attribute.
+	// SameSiteDefaultMode could produce a valueless "SameSite" attribute on
+	// older Go releases, which some legacy browsers reject.
 
 	// Default; only override this if the package user explicitly calls MaxAge(0)
 	cs.opts.MaxAge = defaultAge

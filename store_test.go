@@ -160,33 +160,86 @@ func TestSameSizeSet(t *testing.T) {
 	}
 }
 
-// TestSameSiteDefault tests that the default set of options
-// set SameSite=Lax on the CSRF cookie.
-func TestSameSiteDefaultLaxMode(t *testing.T) {
-	s := http.NewServeMux()
-	s.HandleFunc("/", testHandler)
-
-	r, err := http.NewRequest("GET", "/", nil)
-	if err != nil {
-		t.Fatal(err)
+// TestSameSiteCookieContract makes the cookie sending boundary explicit. The
+// zero configuration and the compatibility default omit the attribute so
+// legacy clients are not exposed to a valueless SameSite header; explicit
+// modes are emitted verbatim.
+func TestSameSiteCookieContract(t *testing.T) {
+	tests := []struct {
+		name    string
+		mode    SameSiteMode
+		setMode bool
+		want    string
+		omit    bool
+	}{
+		{
+			name: "default omits SameSite for backwards compatibility",
+			omit: true,
+		},
+		{
+			name:    "default mode also omits SameSite",
+			mode:    SameSiteDefaultMode,
+			setMode: true,
+			omit:    true,
+		},
+		{
+			name:    "lax is explicit",
+			mode:    SameSiteLaxMode,
+			setMode: true,
+			want:    "SameSite=Lax",
+		},
+		{
+			name:    "strict is explicit",
+			mode:    SameSiteStrictMode,
+			setMode: true,
+			want:    "SameSite=Strict",
+		},
+		{
+			name:    "none is explicit",
+			mode:    SameSiteNoneMode,
+			setMode: true,
+			want:    "SameSite=None",
+		},
 	}
 
-	rr := httptest.NewRecorder()
-	p := Protect(testKey)(s)
-	p.ServeHTTP(rr, r)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := http.NewServeMux()
+			s.HandleFunc("/", testHandler)
 
-	if rr.Code != http.StatusOK {
-		t.Fatalf("middleware failed to pass to the next handler: got %v want %v",
-			rr.Code, http.StatusOK)
-	}
+			r, err := http.NewRequest(http.MethodGet, "/", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
 
-	cookie := rr.Header().Get("Set-Cookie")
-	if cookie == "" {
-		t.Fatalf("cookie not get Set-Cookie header: got headers %v", rr.Header())
-	}
+			var opts []Option
+			if tt.setMode {
+				opts = append(opts, SameSite(tt.mode))
+			}
 
-	sameSiteLax := "SameSite=Lax"
-	if !strings.Contains(cookie, sameSiteLax) {
-		t.Fatalf("cookie should contain %q by default: got %s", sameSiteLax, cookie)
+			rr := httptest.NewRecorder()
+			Protect(testKey, opts...)(s).ServeHTTP(rr, r)
+
+			if rr.Code != http.StatusOK {
+				t.Fatalf("middleware failed to pass to the next handler: got %v want %v",
+					rr.Code, http.StatusOK)
+			}
+
+			cookie := rr.Header().Get("Set-Cookie")
+			if cookie == "" {
+				t.Fatalf("cookie not set: got headers %v", rr.Header())
+			}
+
+			if tt.omit {
+				if strings.Contains(cookie, "SameSite") {
+					t.Fatalf("cookie should omit the SameSite attribute: got %q", cookie)
+				}
+				return
+			}
+
+			if !strings.Contains(cookie, tt.want) {
+				t.Fatalf("cookie should contain %q: got %q", tt.want, cookie)
+			}
+		})
 	}
 }

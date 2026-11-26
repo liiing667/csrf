@@ -167,6 +167,11 @@ approaches.
 over HTTPS only) and are HttpOnly by default, because sane defaults are
 important.
 
+* The SameSite attribute is omitted by default for backwards compatibility
+with legacy clients. Modern browsers may apply an implicit Lax policy; the
+SameSite option can declare Lax, Strict, or None explicitly. This attribute is
+defense-in-depth—CSRF tokens and origin/referer checks remain authoritative.
+
 * Go's `crypto/rand` library is used to generate the 32 byte (256 bit) tokens
 and the one-time-pad used for masking them.
 

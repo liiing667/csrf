@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"html/template"
+	"io"
 	"net/http"
 	"net/url"
 )
@@ -142,8 +143,10 @@ func (cs *csrf) requestToken(r *http.Request) ([]byte, error) {
 // fails to function correctly.
 func generateRandomBytes(n int) ([]byte, error) {
 	b := make([]byte, n)
-	_, err := rand.Read(b)
-	// err == nil only if len(b) == n
+	// Use io.ReadFull against rand.Reader directly. This preserves the
+	// recoverable error contract for a replaced/failing reader; crypto/rand.Read
+	// terminates the process on such errors starting with Go 1.24.
+	_, err := io.ReadFull(rand.Reader, b)
 	if err != nil {
 		return nil, err
 	}

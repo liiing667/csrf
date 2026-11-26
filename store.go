@@ -61,13 +61,22 @@ func (cs *cookieStore) Save(token []byte, w http.ResponseWriter) error {
 		return err
 	}
 
+	// SameSiteDefaultMode is normalized to the zero value. Current net/http
+	// already omits the attribute for both values, but older releases could
+	// emit a valueless SameSite attribute for DefaultMode that some legacy
+	// browsers reject. The unset zero value is the compatibility boundary.
+	sameSite := http.SameSite(cs.sameSite)
+	if cs.sameSite == SameSiteDefaultMode {
+		sameSite = 0
+	}
+
 	cookie := &http.Cookie{
 		Name:     cs.name,
 		Value:    encoded,
 		MaxAge:   cs.maxAge,
 		HttpOnly: cs.httpOnly,
 		Secure:   cs.secure,
-		SameSite: http.SameSite(cs.sameSite),
+		SameSite: sameSite,
 		Path:     cs.path,
 		Domain:   cs.domain,
 	}
