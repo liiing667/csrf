@@ -17,8 +17,8 @@ field.
 gorilla/csrf is easy to use: add the middleware to individual handlers with
 the below:
 
-    CSRF := csrf.Protect([]byte("32-byte-long-auth-key"))
-    http.HandlerFunc("/route", CSRF(YourHandler))
+	CSRF := csrf.Protect([]byte("32-byte-long-auth-key"))
+	http.HandlerFunc("/route", CSRF(YourHandler))
 
 ... and then collect the token with `csrf.Token(r)` before passing it to the
 template, JSON body or HTTP header (you pick!). gorilla/csrf inspects the form body
@@ -102,6 +102,13 @@ token is passed via POST form values. If you need to consume this in your
 handler, insert your own middleware earlier in the chain to capture the request
 body.
 
+The middleware compares Origin and Referer headers against the origin at which
+the browser made the request. Direct TLS connections and standard
+Forwarded/X-Forwarded-* headers are used to determine that origin, while
+loopback development hosts are treated as plaintext HTTP. Applications can also
+signal the transport explicitly with csrf.TLSRequest(r) or
+csrf.PlaintextHTTPRequest(r).
+
 You can also send the CSRF token in the response header. This approach is useful
 if you're using a front-end JavaScript framework like Ember or Angular, or are
 providing a JSON API:
@@ -171,6 +178,5 @@ important.
 and the one-time-pad used for masking them.
 
 This library does not seek to be adventurous.
-
 */
 package csrf

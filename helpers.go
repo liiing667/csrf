@@ -6,8 +6,8 @@ import (
 	"encoding/base64"
 	"fmt"
 	"html/template"
+	"io"
 	"net/http"
-	"net/url"
 )
 
 // Token returns a masked CSRF token ready for passing into HTML template or
@@ -142,20 +142,16 @@ func (cs *csrf) requestToken(r *http.Request) ([]byte, error) {
 // fails to function correctly.
 func generateRandomBytes(n int) ([]byte, error) {
 	b := make([]byte, n)
-	_, err := rand.Read(b)
-	// err == nil only if len(b) == n
+	// Read from rand.Reader with io.ReadFull so a failing or replaced reader
+	// returns an error instead of terminating the process on newer Go
+	// releases.
+	_, err := io.ReadFull(rand.Reader, b)
 	if err != nil {
 		return nil, err
 	}
 
 	return b, nil
 
-}
-
-// sameOrigin returns true if URLs a and b share the same origin. The same
-// origin is defined as host (which includes the port) and scheme.
-func sameOrigin(a, b *url.URL) bool {
-	return (a.Scheme == b.Scheme && a.Host == b.Host)
 }
 
 // compare securely (constant-time) compares the unmasked token from the request

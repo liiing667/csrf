@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"slices"
 
 	"github.com/gorilla/securecookie"
 )
@@ -28,9 +27,14 @@ type contextKey string
 
 // PlaintextHTTPContextKey is the context key used to store whether the request
 // is being served via plaintext HTTP. This is used to signal to the middleware
-// that strict Referer checking should not be enforced as is done for HTTPS by
-// default.
+// that a Referer is not required as it is for HTTPS by default. A supplied
+// Referer is still validated against the request origin.
 const PlaintextHTTPContextKey contextKey = "plaintext"
+
+// TLSHTTPContextKey is the context key used to store whether the request is
+// served over TLS. This is useful when TLS is terminated by a proxy and the
+// application does not expose that state through the request headers.
+const TLSHTTPContextKey contextKey = "tls"
 
 var (
 	// The name value used in form fields.
@@ -255,73 +259,79 @@ func (cs *csrf) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// HTTP methods not defined as idempotent ("safe") under RFC7231 require
 	// inspection.
 	if !contains(safeMethods, r.Method) {
-		var isPlaintext bool
-		val := r.Context().Value(PlaintextHTTPContextKey)
-		if val != nil {
-			isPlaintext, _ = val.(bool)
-		}
-
-		// take a copy of the request URL to avoid mutating the original
-		// attached to the request.
-		// set the scheme & host based on the request context as these are not
-		// populated by default for server requests
-		// ref: https://pkg.go.dev/net/http#Request
-		requestURL := *r.URL // shallow clone
-
-		requestURL.Scheme = "https"
-		if isPlaintext {
-			requestURL.Scheme = "http"
-		}
-		if requestURL.Host == "" {
-			requestURL.Host = r.Host
-		}
+		// Reconstruct the origin at which the client made the request. For a
+		// request arriving at an http.Server, r.URL.Scheme and r.URL.Host are
+		// empty, while a TLS-terminating proxy exposes the client-facing
+		// scheme and authority through forwarded headers.
+		requestURL := requestOrigin(r)
 
 		// if we have an Origin header, check it against our allowlist
 		origin := r.Header.Get("Origin")
 		if origin != "" {
 			parsedOrigin, err := url.Parse(origin)
-			if err != nil {
+			if err != nil || parsedOrigin.Host == "" || !isHTTPScheme(normalizeScheme(parsedOrigin.Scheme)) {
 				r = envError(r, ErrBadOrigin)
 				cs.opts.ErrorHandler.ServeHTTP(w, r)
 				return
 			}
-			if !sameOrigin(&requestURL, parsedOrigin) && !slices.Contains(cs.opts.TrustedOrigins, parsedOrigin.Host) {
+			if !sameOrigin(requestURL, parsedOrigin) && !isTrustedOrigin(cs.opts.TrustedOrigins, parsedOrigin) {
 				r = envError(r, ErrBadOrigin)
 				cs.opts.ErrorHandler.ServeHTTP(w, r)
 				return
 			}
 		}
 
-		// If we are serving via TLS and have no Origin header, prevent against
-		// CSRF via HTTP machine in the middle attacks by enforcing strict
-		// Referer origin checks. Consider an attacker who performs a
-		// successful HTTP Machine-in-the-Middle attack and uses this to inject
-		// a form and cause submission to our origin. We strictly disallow
-		// cleartext HTTP origins and evaluate the domain against an allowlist.
-		if origin == "" && !isPlaintext {
-			// Fetch the Referer value. Call the error handler if it's empty or
-			// otherwise fails to parse.
-			referer, err := url.Parse(r.Referer())
-			if err != nil || referer.String() == "" {
-				r = envError(r, ErrNoReferer)
+		// With no Origin header, use the Referer as the remaining source of
+		// evidence. For HTTPS, a Referer is mandatory and a cleartext Referer
+		// is always a downgrade. For HTTP, a missing Referer remains
+		// acceptable, but a supplied Referer must still identify a trusted
+		// source so cross-site requests are not treated as same-site.
+		if origin == "" {
+			refererHeader := r.Referer()
+			referer, err := url.Parse(refererHeader)
+			if err != nil {
+				if requestURL.Scheme == "https" {
+					r = envError(r, ErrNoReferer)
+				} else {
+					r = envError(r, ErrBadReferer)
+				}
 				cs.opts.ErrorHandler.ServeHTTP(w, r)
 				return
 			}
 
-			// disallow cleartext HTTP referers when serving via TLS
-			if referer.Scheme == "http" {
-				r = envError(r, ErrBadReferer)
-				cs.opts.ErrorHandler.ServeHTTP(w, r)
-				return
-			}
+			if refererHeader == "" {
+				if requestURL.Scheme == "https" {
+					r = envError(r, ErrNoReferer)
+					cs.opts.ErrorHandler.ServeHTTP(w, r)
+					return
+				}
+			} else {
+				// disallow cleartext HTTP referers when serving via TLS
+				if requestURL.Scheme == "https" && referer.Scheme == "http" {
+					r = envError(r, ErrBadReferer)
+					cs.opts.ErrorHandler.ServeHTTP(w, r)
+					return
+				}
 
-			// If the request is being served via TLS and the Referer is not the
-			// same origin, check the domain against our allowlist. We only
-			// check when we have host information from the referer.
-			if referer.Host != "" && referer.Host != r.Host && !slices.Contains(cs.opts.TrustedOrigins, referer.Host) {
-				r = envError(r, ErrBadReferer)
-				cs.opts.ErrorHandler.ServeHTTP(w, r)
-				return
+				// Path-only Referers do not carry a host; they are same-origin
+				// navigations and are allowed. A scheme-relative Referer
+				// inherits the request's scheme so it can be compared as a
+				// full origin.
+				if referer.Host != "" {
+					if referer.Scheme == "" {
+						referer.Scheme = requestURL.Scheme
+					}
+					if !isHTTPScheme(normalizeScheme(referer.Scheme)) {
+						r = envError(r, ErrBadReferer)
+						cs.opts.ErrorHandler.ServeHTTP(w, r)
+						return
+					}
+					if !sameOrigin(requestURL, referer) && !isTrustedOrigin(cs.opts.TrustedOrigins, referer) {
+						r = envError(r, ErrBadReferer)
+						cs.opts.ErrorHandler.ServeHTTP(w, r)
+						return
+					}
+				}
 			}
 		}
 
@@ -363,10 +373,26 @@ func (cs *csrf) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // PlaintextHTTPRequest accepts as input a http.Request and returns a new
 // http.Request with the PlaintextHTTPContextKey set to true. This is used to
 // signal to the CSRF middleware that the request is being served over plaintext
-// HTTP and that Referer-based origin allow-listing checks should be skipped.
+// HTTP, so a Referer header is not required. A supplied Referer is still
+// validated against the request origin.
 func PlaintextHTTPRequest(r *http.Request) *http.Request {
 	ctx := context.WithValue(r.Context(), PlaintextHTTPContextKey, true)
 	return r.WithContext(ctx)
+}
+
+// TLSRequest accepts as input a http.Request and returns a new http.Request
+// with the TLSHTTPContextKey set to true. This is used to signal to the CSRF
+// middleware that the request reached the application over TLS, including when
+// TLS is terminated by an upstream proxy and the request headers do not expose
+// the client-facing scheme.
+func TLSRequest(r *http.Request) *http.Request {
+	ctx := context.WithValue(r.Context(), TLSHTTPContextKey, true)
+	return r.WithContext(ctx)
+}
+
+// TLSHTTPRequest is an alias for TLSRequest.
+func TLSHTTPRequest(r *http.Request) *http.Request {
+	return TLSRequest(r)
 }
 
 // unauthorizedhandler sets a HTTP 403 Forbidden status and writes the
